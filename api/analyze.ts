@@ -51,10 +51,10 @@ export const responseJsonSchema = {
       type: 'object',
       description: 'Новые тексты носителей. Только если меняется аудитория или тон.',
       properties: {
-        poster: { type: 'string' },
-        teaser: { type: 'string' },
-        landing: { type: 'string' },
-        telegram: { type: 'string' },
+        poster: { type: 'string', maxLength: 70 },
+        teaser: { type: 'string', maxLength: 90 },
+        landing: { type: 'string', maxLength: 70 },
+        telegram: { type: 'string', maxLength: 300 },
       },
     },
     questions: { type: 'array', items: { type: 'string' } },
@@ -96,7 +96,9 @@ export async function handleAnalyze(req: Request, env: Env, fetchImpl: typeof fe
   const payload = JSON.stringify({
     systemInstruction: { parts: [{ text: buildPrompt(body.data.campaign) }] },
     contents: [{ role: 'user', parts: [{ text: body.data.message }] }],
-    generationConfig: { responseMimeType: 'application/json', responseJsonSchema },
+    // Рассуждение модели — отдельными частями (thought), а не внутри полей ответа:
+    // без этого Gemini 3 дописывал «Wait, let's…» прямо в текст анонса.
+    generationConfig: { responseMimeType: 'application/json', responseJsonSchema, thinkingConfig: { thinkingLevel: 'low' } },
   });
 
   let failure: { status: number | null; detail: string } = { status: null, detail: 'нет ответа' };
