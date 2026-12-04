@@ -5,7 +5,7 @@
 import { z } from 'zod';
 import { dateSchema, draftSchema, operationId, textSchema, type CampaignVersion } from '../domain/campaign';
 import { analyzeMessage, dateMentions, type AnalysisOutcome } from '../workflow/analyze';
-import { hasRiskyPromise } from '../workflow/campaign';
+import { hasRiskyPromise, riskyMaterials } from '../workflow/campaign';
 
 const modelReply = z.object({
   operations: z.array(z.object({
@@ -58,7 +58,15 @@ export async function analyzeLive(
   const reply: { raw?: string; meta?: LiveMeta } = {};
   const fallback = (reason: string): LiveResult => {
     trace.push({ step: 'fallback', ok: false, detail: `${reason} → локальный разбор` });
-    return { ...analyzeMessage(input, base), trace, ...reply, live: false };
+    const local = analyzeMessage(input, base);
+    if (local.status === 'ready') {
+      const flagged = riskyMaterials(base, local.draft);
+      trace.push({
+        step: 'promises', ok: flagged.length === 0,
+        detail: flagged.length ? `нужно решение человека: ${flagged.join(', ')}` : 'новых обещаний нет',
+      });
+    }
+    return { ...local, trace, ...reply, live: false };
   };
   const done = (outcome: AnalysisOutcome): LiveResult => ({ ...outcome, trace, ...reply, live: true });
 

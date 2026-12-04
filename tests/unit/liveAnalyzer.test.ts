@@ -44,7 +44,7 @@ describe('live analyzer', () => {
   it('falls back to the local parser when the reply is not JSON', async () => {
     const result = await analyzeLive(clientMessage, base, serverReturns('Конечно! Вот операции: ...'));
     expect(result).toMatchObject({ status: 'ready', live: false, draft: { source: 'demo' } });
-    expect(steps(result)).toEqual(['model:ok', 'zod:fail', 'fallback:fail']);
+    expect(steps(result)).toEqual(['model:ok', 'zod:fail', 'fallback:fail', 'promises:ok']);
     expect(result.raw).toContain('Конечно');
   });
 

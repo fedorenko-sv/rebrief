@@ -22,6 +22,16 @@ const familyCopy = {
   telegram: 'Приходите всей семьёй на фестиваль технологий. Детей и родителей ждут живые демонстрации, а тех, кто работает в отрасли, — лекции и встречи с командами.',
 };
 
+// Обещание из реплики клиента («детям вход бесплатный») локальные правила переносят в анонс
+// дословно — чтобы человек увидел его и решил, а не чтобы оно молча пропало или попало в печать.
+const promisePattern = /бесплатн|даром|скидк|подар|\d+\s?(?:₽|руб)|гарант/iu;
+function clientPromise(input: string) {
+  const fragment = input.split(/[.!?;]|,\s*(?:и\s+)?|\s+и\s+(?=напиш|укаж|добав)/u)
+    .map((part) => part.trim().replace(/^(?:напишите|укажите|добавьте),?\s*/iu, '').replace(/^что\s+/iu, ''))
+    .find((part) => promisePattern.test(part));
+  return fragment ? `${fragment[0].toUpperCase()}${fragment.slice(1)}.` : null;
+}
+
 const months = [
   'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
   'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря',
@@ -131,6 +141,7 @@ export function analyzeMessage(input: string, base: CampaignVersion, scenario?: 
       ? {
           ...familyCopy,
           ...(fixture === 'F03' ? { telegram: `${familyCopy.telegram} Для детей вход бесплатный.` } : {}),
+          ...(fixture !== 'F03' && clientPromise(trimmed) ? { telegram: `${familyCopy.telegram} ${clientPromise(trimmed)}` } : {}),
         }
       : {},
     useDate: nextDate !== null,

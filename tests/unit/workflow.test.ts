@@ -88,3 +88,12 @@ describe('RE:BRIEF campaign workflow', () => {
     }));
   });
 });
+
+describe('client promises in the local fallback', () => {
+  it('carries the client promise into the announcement and blocks approval until a human decides', () => {
+    const result = analyzeMessage('Добавьте семьи и напишите, что детям вход бесплатный.', base);
+    if (result.status !== 'ready') throw new Error(result.message);
+    expect(result.draft.texts.telegram).toMatch(/Детям вход бесплатный\.$/);
+    expect(checkDraft(base, result.draft)).toContainEqual(expect.objectContaining({ code: 'risky-promise', material: 'telegram' }));
+  });
+});
