@@ -82,8 +82,9 @@ export async function analyzeLive(
   }).catch(() => null);
   const payload: unknown = await res?.json().catch(() => null);
   if (!res?.ok) {
-    const code = (payload as { error?: string } | null)?.error;
-    const reason = (code && serverReasons[code]) ?? (res ? `сервер ответил ${res.status}` : 'сервер недоступен');
+    const { error: code, detail } = (payload ?? {}) as { error?: string; detail?: string };
+    const base = (code && serverReasons[code]) ?? (res ? `сервер ответил ${res.status}` : 'сервер недоступен');
+    const reason = detail ? `${base} (${detail})` : base;
     trace.push({ step: 'request', ok: false, detail: reason });
     return fallback('живой разбор недоступен');
   }

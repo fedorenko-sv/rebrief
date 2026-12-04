@@ -117,6 +117,8 @@ describe('live analyzer', () => {
     const result = await analyzeLive(clientMessage, base, serverReturns({ error: 'model-unavailable', status: 429 }, 502));
     expect(result).toMatchObject({ status: 'ready', live: false });
     expect(result.trace[0]).toEqual({ step: 'request', ok: false, detail: 'модель не ответила' });
+    const detailed = await analyzeLive(clientMessage, base, serverReturns({ error: 'model-unavailable', status: 503, detail: 'gemini-2.5-flash: overloaded' }, 502));
+    expect(detailed.trace[0].detail).toBe('модель не ответила (gemini-2.5-flash: overloaded)');
   });
 
   it('explains a missing server key and survives a network failure', async () => {
@@ -172,13 +174,25 @@ describe('analyze edge function', () => {
     const response = await handleAnalyze(request(valid), { GEMINI_API_KEY: 'k' }, upstream);
     expect(response.status).toBe(200);
     expect(upstream.mock.calls.map(([url]) => String(url).match(/models\/([^:]+)/)?.[1]))
-      .toEqual(['gemini-2.5-flash', 'gemini-flash-latest']);
+      .toEqual(['gemini-3.5-flash', 'gemini-3.5-flash-lite']);
   });
 
-  it('reports an upstream failure as model-unavailable', async () => {
+  it('reports a request error at once with Google\'s reason and no key', async () => {
     const upstream = vi.fn(async () => new Response('{"error":{"message":"User location is not supported"}}', { status: 400 }));
-    const response = await handleAnalyze(request(valid), { GEMINI_API_KEY: 'k' }, upstream as unknown as typeof fetch);
+    const response = await handleAnalyze(request(valid), { GEMINI_API_KEY: 'secret-key' }, upstream as unknown as typeof fetch);
     expect(response.status).toBe(502);
-    expect(await response.json()).toEqual({ error: 'model-unavailable', status: 400 });
+    expect(upstream).toHaveBeenCalledTimes(1);
+    const body = await response.text();
+    expect(body).not.toContain('secret-key');
+    expect(JSON.parse(body)).toEqual({ error: 'model-unavailable', status: 400, detail: 'gemini-3.5-flash: User location is not supported' });
+  });
+
+  it('moves on to the next model when one is overloaded', async () => {
+    const upstream = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":{"message":"The model is overloaded."}}', { status: 503 }))
+      .mockResolvedValueOnce(gemini('{}'));
+    const response = await handleAnalyze(request(valid), { GEMINI_API_KEY: 'k' }, upstream);
+    expect(response.status).toBe(200);
+    expect(upstream).toHaveBeenCalledTimes(2);
   });
 });

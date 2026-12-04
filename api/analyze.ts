@@ -12,7 +12,8 @@ export const config = { runtime: 'edge', regions: ['iad1'] };
 const MAX_INPUT = 800;
 // Сначала модель из GEMINI_MODEL, затем закреплённая, затем алиас на актуальную flash —
 // чтобы снятие модели с поддержки не роняло демо.
-const DEFAULT_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest'];
+// Модели 2.5 новым ключам уже не выдаются (Google отвечает 404/503) — начинаем с 3.5.
+const DEFAULT_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
 
 const requestSchema = z.object({
   message: z.string().trim().min(1).max(MAX_INPUT),
@@ -94,9 +95,10 @@ export async function handleAnalyze(req: Request, env: Env, fetchImpl: typeof fe
   const payload = JSON.stringify({
     systemInstruction: { parts: [{ text: buildPrompt(body.data.campaign) }] },
     contents: [{ role: 'user', parts: [{ text: body.data.message }] }],
-    generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseJsonSchema },
+    generationConfig: { responseMimeType: 'application/json', responseJsonSchema },
   });
 
+  let failure: { status: number | null; detail: string } = { status: null, detail: 'нет ответа' };
   for (const model of models) {
     const res = await fetchImpl(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
@@ -104,15 +106,17 @@ export async function handleAnalyze(req: Request, env: Env, fetchImpl: typeof fe
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
         body: payload,
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(12_000),
       },
     ).catch(() => null);
 
-    // 404 — модель снята или переименована: пробуем следующую
-    if (res?.status === 404) continue;
     if (!res?.ok) {
-      // Ни тело ответа Google, ни ключ в лог не пишем: только статус
-      return json({ error: 'model-unavailable', status: res?.status ?? null }, 502);
+      // Сообщение Google («model is overloaded», «not found») ключа не содержит — отдаём его для X-RAY
+      const message = res ? (await res.json().catch(() => null))?.error?.message : null;
+      failure = { status: res?.status ?? null, detail: `${model}: ${String(message ?? 'таймаут или сеть').slice(0, 160)}` };
+      // 404 — модель снята, 429/5xx — перегружена: пробуем следующую. 400/403 — ошибка запроса или ключа.
+      if (!res || res.status === 404 || res.status === 429 || res.status >= 500) continue;
+      return json({ error: 'model-unavailable', ...failure }, 502);
     }
     const data = await res.json().catch(() => null);
     const raw: string = data?.candidates?.[0]?.content?.parts
@@ -128,7 +132,7 @@ export async function handleAnalyze(req: Request, env: Env, fetchImpl: typeof fe
       },
     });
   }
-  return json({ error: 'model-unavailable', status: 404 }, 502);
+  return json({ error: 'model-unavailable', ...failure }, 502);
 }
 
 export default function handler(req: Request) {

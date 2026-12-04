@@ -135,7 +135,7 @@ export function Proof({ base, draft, findings, stale, busy, author, onChange, on
         <div className="proof-actions">
           <button type="button" className="button button-line" onClick={onDiscard} disabled={busy}>На доработку</button>
           <button type="button" className="button button-red" data-testid="approve" onClick={onApprove} disabled={busy || stale || marks > 0}>
-            Утвердить<span className="wide-only"> и в печать</span> <span aria-hidden="true">→</span>
+            <span>Утвердить<span className="wide-only"> и в печать</span></span> <span aria-hidden="true">→</span>
           </button>
         </div>
       </footer>
