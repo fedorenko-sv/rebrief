@@ -3,9 +3,16 @@
 // Каждая проверка попадает в trace, а trace показывается в X-RAY.
 
 import { z } from 'zod';
-import { dateSchema, draftSchema, operationId, textSchema, type CampaignVersion } from '../domain/campaign';
-import { analyzeMessage, dateMentions, type AnalysisOutcome } from '../workflow/analyze';
+import { dateSchema, draftSchema, operationId, textSchema, type CampaignVersion, type MaterialId } from '../domain/campaign';
+import { analyzeMessage, clientPromise, dateMentions, type AnalysisOutcome } from '../workflow/analyze';
 import { hasRiskyPromise, riskyMaterials } from '../workflow/campaign';
+
+// Копия для носителя: без переносов строк и без служебных фраз модели на латинице
+// (живой ответ однажды принёс в анонс «Wait, control tokens like \n not allowed!»).
+const allowedLatin = /^(?:future|forum|telegram|ai)$/i;
+const copySchema = textSchema
+  .refine((text) => !/[\n\r]|\\n/.test(text), 'в тексте перенос строки')
+  .refine((text) => (text.match(/[a-z]{2,}/gi) ?? []).filter((word) => !allowedLatin.test(word)).length <= 2, 'в тексте служебные слова модели');
 
 const modelReply = z.object({
   operations: z.array(z.object({
@@ -15,7 +22,7 @@ const modelReply = z.object({
     quote: z.string().trim().min(2),
   })).max(4),
   texts: z.object({
-    poster: textSchema, teaser: textSchema, landing: textSchema, telegram: textSchema,
+    poster: copySchema, teaser: copySchema, landing: copySchema, telegram: copySchema,
   }).partial().optional(),
   questions: z.array(z.string()).default([]),
 });
@@ -154,7 +161,14 @@ export async function analyzeLive(
   }
 
   const addFamilies = model.operations.some((op) => op.kind === 'add-audience') && !base.audiences.includes('families');
-  const texts = model.texts ?? {};
+  const texts: Partial<Record<MaterialId, string>> = { ...(model.texts ?? {}) };
+  // Обещание клиента («детям вход бесплатный») модель может молча убрать в unsupported.
+  // Тогда переносим его в анонс дословно: красная пометка — и решение за человеком.
+  const promise = clientPromise(input);
+  const carried = Boolean(promise && !Object.values(texts).some((text) => hasRiskyPromise(text)));
+  if (promise && carried) {
+    texts.telegram = `${texts.telegram ?? base.texts.telegram} ${promise}`.slice(0, 360);
+  }
   const unsupported = model.operations.filter((op) => op.kind === 'unsupported').map((op) => op.quote);
   if (!dateOp && !addFamilies && Object.keys(texts).length === 0) {
     return done({
@@ -172,9 +186,12 @@ export async function analyzeLive(
   const flagged = Object.entries(texts).filter(([, text]) => hasRiskyPromise(text)).map(([material]) => material);
   trace.push({
     step: 'promises', ok: flagged.length === 0,
-    detail: flagged.length ? `нужно решение человека: ${flagged.join(', ')}` : 'новых обещаний нет',
+    detail: flagged.length
+      ? `нужно решение человека: ${flagged.join(', ')}${carried ? ' (обещание клиента перенесено из реплики)' : ''}`
+      : 'новых обещаний нет',
   });
 
+  const deferred = carried ? unsupported.filter((quote) => !hasRiskyPromise(quote)) : unsupported;
   const draft = draftSchema.safeParse({
     id: operationId(),
     baseId: base.id,
@@ -186,7 +203,7 @@ export async function analyzeLive(
     useDate: Boolean(dateOp?.date),
     useAudience: addFamilies,
     useTexts: Object.keys(texts).length > 0,
-    deferredReason: unsupported.length ? `Вне рамок правки: ${unsupported.join('; ')}`.slice(0, 360) : '',
+    deferredReason: deferred.length ? `Вне рамок правки: ${deferred.join('; ')}`.slice(0, 360) : '',
   });
   if (!draft.success) return fallback('черновик не собрался');
   return done({ status: 'ready', draft: draft.data });

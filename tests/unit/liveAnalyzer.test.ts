@@ -113,6 +113,32 @@ describe('live analyzer', () => {
     expect(checkDraft(base, rewritten)).toEqual([]);
   });
 
+  it('carries a client promise the model hid in unsupported into the announcement', async () => {
+    const result = await analyzeLive('Добавьте семьи, детям вход бесплатный.', base, serverReturns({
+      operations: [
+        { kind: 'add-audience', audience: 'families', quote: 'Добавьте семьи' },
+        { kind: 'unsupported', quote: 'детям вход бесплатный' },
+      ],
+      texts: familyTexts,
+      questions: [],
+    }));
+    if (result.status !== 'ready') throw new Error('expected a draft');
+    expect(result.draft.texts.telegram).toMatch(/Детям вход бесплатный\.$/);
+    expect(result.draft.deferredReason).toBe('');
+    expect(result.trace.at(-1)).toMatchObject({ step: 'promises', ok: false });
+    expect(checkDraft(base, result.draft)).toContainEqual(expect.objectContaining({ code: 'risky-promise', material: 'telegram' }));
+  });
+
+  it('rejects copy that leaks the model\'s own reasoning', async () => {
+    const result = await analyzeLive('Добавьте семейную аудиторию.', base, serverReturns({
+      operations: [{ kind: 'add-audience', audience: 'families', quote: 'Добавьте семейную аудиторию' }],
+      texts: { ...familyTexts, telegram: 'Приходите всей семьёй. \nWait, control tokens like \\n not allowed! Let\'s ensure no control tokens.' },
+      questions: [],
+    }));
+    expect(result.live).toBe(false);
+    expect(result.trace.find((step) => step.step === 'zod')).toMatchObject({ ok: false, detail: expect.stringContaining('texts.telegram') });
+  });
+
   it('falls back with a readable reason when the model is unavailable', async () => {
     const result = await analyzeLive(clientMessage, base, serverReturns({ error: 'model-unavailable', status: 429 }, 502));
     expect(result).toMatchObject({ status: 'ready', live: false });

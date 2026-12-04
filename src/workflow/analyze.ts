@@ -25,7 +25,7 @@ const familyCopy = {
 // Обещание из реплики клиента («детям вход бесплатный») локальные правила переносят в анонс
 // дословно — чтобы человек увидел его и решил, а не чтобы оно молча пропало или попало в печать.
 const promisePattern = /бесплатн|даром|скидк|подар|\d+\s?(?:₽|руб)|гарант/iu;
-function clientPromise(input: string) {
+export function clientPromise(input: string) {
   const fragment = input.split(/[.!?;]|,\s*(?:и\s+)?|\s+и\s+(?=напиш|укаж|добав)/u)
     .map((part) => part.trim().replace(/^(?:напишите|укажите|добавьте),?\s*/iu, '').replace(/^что\s+/iu, ''))
     .find((part) => promisePattern.test(part));
