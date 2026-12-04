@@ -3,15 +3,16 @@
 // Каждая проверка попадает в trace, а trace показывается в X-RAY.
 
 import { z } from 'zod';
-import { dateSchema, textSchema, type CampaignVersion } from '../domain/campaign';
+import { dateSchema, draftSchema, operationId, textSchema, type CampaignVersion } from '../domain/campaign';
 import { analyzeMessage, dateMentions, type AnalysisOutcome } from '../workflow/analyze';
+import { hasRiskyPromise } from '../workflow/campaign';
 
 const modelReply = z.object({
   operations: z.array(z.object({
     kind: z.enum(['date', 'add-audience', 'rewrite-tone', 'unsupported']),
     date: dateSchema.optional(),
     audience: z.literal('families').optional(),
-    quote: z.string().min(1),
+    quote: z.string().trim().min(2),
   })).max(4),
   texts: z.object({
     poster: textSchema, teaser: textSchema, landing: textSchema, telegram: textSchema,
@@ -19,88 +20,165 @@ const modelReply = z.object({
   questions: z.array(z.string()).default([]),
 });
 
-export type TraceStep = { step: string; ok: boolean; detail: string };
+const metaSchema = z.object({
+  model: z.string(),
+  latencyMs: z.number(),
+  tokens: z.number().nullable(),
+  finishReason: z.string().nullable().optional(),
+});
+
+export type TraceStep = {
+  step: 'request' | 'model' | 'zod' | 'quotes' | 'date' | 'questions' | 'promises' | 'fallback';
+  ok: boolean;
+  detail: string;
+};
+export type LiveMeta = z.infer<typeof metaSchema>;
 export type LiveResult = AnalysisOutcome & {
   trace: TraceStep[];
   raw?: string;
-  meta?: { model: string; latencyMs: number; tokens: number | null };
+  meta?: LiveMeta;
+  live: boolean;
 };
 
-// Обещания, которые модель не имеет права добавить сама: их должен прочитать человек
-const RISKY = /бесплатн|скидк|подар|\d+\s?(?:₽|руб)|гарант/iu;
+const serverReasons: Record<string, string> = {
+  'no-key': 'ключ GEMINI_API_KEY не задан на сервере',
+  'model-unavailable': 'модель не ответила',
+  input: 'сервер отклонил запрос',
+};
 
-export async function analyzeLive(input: string, base: CampaignVersion): Promise<LiveResult> {
+// Кавычки и ё модель иногда нормализует — сравниваем без них.
+const normalize = (text: string) => text.toLowerCase().replace(/ё/g, 'е').replace(/[«»"“”„]/g, '').replace(/\s+/g, ' ').trim();
+
+export async function analyzeLive(
+  input: string,
+  base: CampaignVersion,
+  fetchImpl: typeof fetch = (...args) => fetch(...args),
+): Promise<LiveResult> {
   const trace: TraceStep[] = [];
+  const reply: { raw?: string; meta?: LiveMeta } = {};
   const fallback = (reason: string): LiveResult => {
     trace.push({ step: 'fallback', ok: false, detail: `${reason} → локальный разбор` });
-    return { ...analyzeMessage(input, base), trace };
+    return { ...analyzeMessage(input, base), trace, ...reply, live: false };
   };
+  const done = (outcome: AnalysisOutcome): LiveResult => ({ ...outcome, trace, ...reply, live: true });
 
-  // 1. Вызов модели через свой сервер
-  const res = await fetch('/api/analyze', {
+  // 1. Вызов модели через свой сервер: ключа в браузере нет
+  const res = await fetchImpl('/api/analyze', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ message: input, campaign: base }),
+    body: JSON.stringify({
+      message: input,
+      campaign: { date: base.date, audiences: base.audiences, texts: base.texts },
+    }),
+    signal: AbortSignal.timeout(20_000),
   }).catch(() => null);
-  if (!res?.ok) return fallback('модель недоступна');
-  const { raw, meta } = await res.json();
-  trace.push({ step: 'model', ok: true, detail: `${meta.model}, ${meta.latencyMs} мс, токенов: ${meta.tokens ?? 'нет данных'}` });
+  const payload: unknown = await res?.json().catch(() => null);
+  if (!res?.ok) {
+    const code = (payload as { error?: string } | null)?.error;
+    const reason = (code && serverReasons[code]) ?? (res ? `сервер ответил ${res.status}` : 'сервер недоступен');
+    trace.push({ step: 'request', ok: false, detail: reason });
+    return fallback('живой разбор недоступен');
+  }
+  const envelope = z.object({ raw: z.string(), meta: metaSchema }).safeParse(payload);
+  if (!envelope.success) {
+    trace.push({ step: 'request', ok: false, detail: 'ответ сервера не по контракту' });
+    return fallback('живой разбор недоступен');
+  }
+  const { raw, meta } = envelope.data;
+  Object.assign(reply, envelope.data);
+  trace.push({
+    step: 'model', ok: true,
+    detail: `${meta.model}, ${meta.latencyMs} мс, токенов: ${meta.tokens ?? 'нет данных'}`,
+  });
 
   // 2. Схема: невалидный JSON не проходит дальше
   let json: unknown;
-  try { json = JSON.parse(raw); } catch { return { ...fallback('ответ не JSON'), raw, meta }; }
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    trace.push({ step: 'zod', ok: false, detail: `ответ не JSON${meta.finishReason ? ` (${meta.finishReason})` : ''}` });
+    return fallback('ответ модели отклонён');
+  }
   const parsed = modelReply.safeParse(json);
-  if (!parsed.success) return { ...fallback(`схема: ${parsed.error.issues[0]?.message}`), raw, meta };
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    trace.push({ step: 'zod', ok: false, detail: `${issue?.path.join('.') || 'ответ'}: ${issue?.message}` });
+    return fallback('ответ модели отклонён');
+  }
   trace.push({ step: 'zod', ok: true, detail: 'ответ соответствует контракту' });
-  const reply = parsed.data;
+  const model = parsed.data;
 
   // 3. Цитаты: каждая операция должна опираться на реальный фрагмент реплики
-  const lower = input.toLowerCase();
-  const invented = reply.operations.filter((op) => !lower.includes(op.quote.toLowerCase().trim()));
+  const source = normalize(input);
+  const invented = model.operations.filter((op) => !source.includes(normalize(op.quote)));
   trace.push({
     step: 'quotes', ok: invented.length === 0,
-    detail: invented.length ? `нет в реплике: «${invented[0].quote}»` : 'все операции подтверждены цитатой',
+    detail: invented.length ? `нет в реплике: «${invented[0].quote}»` : `все операции подтверждены цитатой (${model.operations.length})`,
   });
-  if (invented.length) return { ...fallback('модель сослалась на несуществующий текст'), raw, meta };
+  if (invented.length) return fallback('модель сослалась на несуществующий текст');
 
-  // 4. Дата: модель не может «придумать» день, которого нет в тексте клиента
-  const dateOp = reply.operations.find((op) => op.kind === 'date');
+  // 4. Дата: модель не может «придумать» день, которого нет в тексте клиента,
+  // и не может «перенести» событие на текущую дату (в «с 12 на 19» упомянуты обе)
+  const dateOp = model.operations.find((op) => op.kind === 'date');
+  if (dateOp && !dateOp.date) {
+    trace.push({ step: 'date', ok: false, detail: 'операция переноса без даты' });
+    return done({ status: 'question', message: 'Модель не смогла определить новую дату. Уточните день переноса.', code: 'date-missing', source: 'live' });
+  }
   if (dateOp?.date) {
     const mentioned = dateMentions(input, base.date, true);
-    const grounded = mentioned.includes(dateOp.date);
-    trace.push({ step: 'date', ok: grounded, detail: grounded ? `${dateOp.date} есть в реплике` : `${dateOp.date} не найдена в тексте` });
-    if (!grounded) return { status: 'question', message: 'Модель предложила дату, которой нет в сообщении. Уточните день.', trace, raw, meta };
+    const grounded = mentioned.includes(dateOp.date) && dateOp.date !== base.date;
+    trace.push({
+      step: 'date', ok: grounded,
+      detail: dateOp.date === base.date
+        ? `${dateOp.date} — это текущая дата события, а не новая`
+        : grounded ? `${dateOp.date} есть в реплике` : `${dateOp.date} не найдена в тексте`,
+    });
+    if (!grounded) {
+      return done({ status: 'question', message: 'Модель предложила дату, которой нет в сообщении как новой. Уточните день переноса.', code: 'date-not-grounded', source: 'live' });
+    }
   }
 
   // 5. Вопросы модели важнее операций: неоднозначность → к человеку
-  if (reply.questions.length) {
-    return { status: 'question', message: reply.questions[0], trace, raw, meta };
+  if (model.questions.length) {
+    trace.push({ step: 'questions', ok: false, detail: model.questions[0] });
+    return done({ status: 'question', message: model.questions[0], code: 'needs-clarification', source: 'live' });
   }
 
-  // 6. Рискованные обещания не блокируют, а помечаются для ручного чтения
-  const flagged = Object.entries(reply.texts ?? {}).filter(([, t]) => RISKY.test(t)).map(([k]) => k);
+  const addFamilies = model.operations.some((op) => op.kind === 'add-audience') && !base.audiences.includes('families');
+  const texts = model.texts ?? {};
+  const unsupported = model.operations.filter((op) => op.kind === 'unsupported').map((op) => op.quote);
+  if (!dateOp && !addFamilies && Object.keys(texts).length === 0) {
+    return done({
+      status: 'question',
+      message: unsupported.length
+        ? `Это не про дату, аудиторию или тон: «${unsupported[0]}». Такие правки делаю вручную.`
+        : 'В сообщении нет правки для кампании. Уточните, что поменять.',
+      code: 'unsupported-request',
+      source: 'live',
+    });
+  }
+
+  // 6. Рискованные обещания не отбрасываются, а помечаются: решение — за человеком,
+  // утверждение заблокировано в checkDraft, пока пометка не снята
+  const flagged = Object.entries(texts).filter(([, text]) => hasRiskyPromise(text)).map(([material]) => material);
   trace.push({
     step: 'promises', ok: flagged.length === 0,
-    detail: flagged.length ? `нужно прочитать человеку: ${flagged.join(', ')}` : 'новых обещаний нет',
+    detail: flagged.length ? `нужно решение человека: ${flagged.join(', ')}` : 'новых обещаний нет',
   });
 
-  const unsupported = reply.operations.filter((op) => op.kind === 'unsupported').map((op) => op.quote);
-
-  return {
-    status: 'ready',
-    draft: {
-      id: crypto.randomUUID(),
-      baseId: base.id,
-      input,
-      source: 'manual', // в реальной правке добавить 'live' в demoSources
-      date: dateOp?.date ?? null,
-      addFamilies: reply.operations.some((op) => op.kind === 'add-audience'),
-      texts: reply.texts ?? {},
-      useDate: Boolean(dateOp?.date),
-      useAudience: reply.operations.some((op) => op.kind === 'add-audience'),
-      useTexts: Boolean(reply.texts && Object.keys(reply.texts).length),
-      deferredReason: unsupported.length ? `Вне рамок правки: ${unsupported.join('; ')}` : '',
-    },
-    trace, raw, meta,
-  };
+  const draft = draftSchema.safeParse({
+    id: operationId(),
+    baseId: base.id,
+    input,
+    source: 'live',
+    date: dateOp?.date ?? null,
+    addFamilies,
+    texts,
+    useDate: Boolean(dateOp?.date),
+    useAudience: addFamilies,
+    useTexts: Object.keys(texts).length > 0,
+    deferredReason: unsupported.length ? `Вне рамок правки: ${unsupported.join('; ')}`.slice(0, 360) : '',
+  });
+  if (!draft.success) return fallback('черновик не собрался');
+  return done({ status: 'ready', draft: draft.data });
 }

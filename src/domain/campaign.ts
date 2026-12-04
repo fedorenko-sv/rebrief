@@ -7,7 +7,7 @@ export type MaterialId = z.infer<typeof materialIdSchema>;
 export const clipSchema = z.enum(['a', 'b']);
 export type Clip = z.infer<typeof clipSchema>;
 const audienceSchema = z.enum(['professionals', 'families']);
-export const demoSources = z.enum(['demo', 'manual', 'fixture']);
+export const demoSources = z.enum(['demo', 'manual', 'fixture', 'live']);
 export const scenarioSchema = z.enum(['F01', 'F02', 'F03', 'F04', 'F05', 'F06', 'F07']);
 export type ScenarioId = z.infer<typeof scenarioSchema>;
 
@@ -50,6 +50,8 @@ export const draftSchema = z.object({
   useAudience: z.boolean(),
   useTexts: z.boolean(),
   deferredReason: z.string().max(360),
+  // Носители, где человек подтвердил рискованное обещание: «клиент согласовал».
+  confirmedPromises: z.array(materialIdSchema).optional(),
   scenario: scenarioSchema.optional(),
 }).strict();
 

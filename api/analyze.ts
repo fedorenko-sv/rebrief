@@ -1,15 +1,35 @@
 // api/analyze.ts — серверная функция Vercel (Edge runtime).
-// Ключ Gemini живёт только здесь (переменная окружения GEMINI_API_KEY), браузер его не видит.
+// Ключ Gemini живёт только здесь (GEMINI_API_KEY), браузер его не видит и в ответ он не попадает.
 // Задача модели узкая: перевести реплику клиента в список операций строго по схеме.
-// Модель ничего не сохраняет и не решает, что утверждать.
+// Модель ничего не сохраняет и не решает, что утверждать: проверка — в src/adapters/liveAnalyzer.ts.
 
-export const config = { runtime: 'edge' };
+import { z } from 'zod';
 
-const MODEL = 'gemini-2.5-flash'; // точное имя модели записать в AI_WORKLOG.md
+// Gemini API недоступен из части регионов (в том числе там, где я разрабатываю),
+// поэтому функция закреплена за регионом США.
+export const config = { runtime: 'edge', regions: ['iad1'] };
+
 const MAX_INPUT = 800;
+// Сначала модель из GEMINI_MODEL, затем закреплённая, затем алиас на актуальную flash —
+// чтобы снятие модели с поддержки не роняло демо.
+const DEFAULT_MODELS = ['gemini-2.5-flash', 'gemini-flash-latest'];
 
-// JSON Schema для structured output: модель физически не может вернуть другие ключи
-const responseSchema = {
+const requestSchema = z.object({
+  message: z.string().trim().min(1).max(MAX_INPUT),
+  campaign: z.object({
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    audiences: z.array(z.enum(['professionals', 'families'])).min(1).max(2),
+    texts: z.object({
+      poster: z.string().max(360),
+      teaser: z.string().max(360),
+      landing: z.string().max(360),
+      telegram: z.string().max(360),
+    }),
+  }),
+});
+
+// Стандартная JSON Schema для structured output (responseJsonSchema).
+export const responseJsonSchema = {
   type: 'object',
   properties: {
     operations: {
@@ -28,6 +48,7 @@ const responseSchema = {
     },
     texts: {
       type: 'object',
+      description: 'Новые тексты носителей. Только если меняется аудитория или тон.',
       properties: {
         poster: { type: 'string' },
         teaser: { type: 'string' },
@@ -40,59 +61,78 @@ const responseSchema = {
   required: ['operations', 'questions'],
 };
 
-const systemPrompt = `Ты — ассистент креативного продюсера студии.
-Кампания: фестиваль FUTURE FORUM. Текущая дата события: {{date}}. Аудитории: {{audiences}}.
-Текущие тексты: {{texts}}.
+const audienceNames = { professionals: 'профессионалы отрасли', families: 'семьи с детьми' } as const;
+
+export function buildPrompt(campaign: z.infer<typeof requestSchema>['campaign']) {
+  return `Ты — ассистент креативного продюсера студии.
+Кампания: технологический фестиваль FUTURE FORUM. Текущая дата события: ${campaign.date}.
+Аудитории: ${campaign.audiences.map((a) => audienceNames[a]).join(', ')}.
+Текущие тексты носителей (JSON): ${JSON.stringify(campaign.texts)}.
+
 Переведи сообщение клиента в операции. Правила:
-- Дату указывай только если клиент назвал её однозначно. Две даты или «ещё уточним» — вопрос в questions, не операция.
-- В quote клади дословный фрагмент сообщения, на котором основана операция.
-- Если меняется аудитория или тон, перепиши тексты для 4 носителей, сохраняя их длину и стиль.
+- Дату указывай только если клиент назвал её однозначно. Год бери из текущей даты события. Две даты или «ещё уточним» — вопрос в questions, не операция.
+- В quote клади дословный фрагмент сообщения клиента, на котором основана операция. Не перефразируй.
+- Если меняется аудитория или тон, перепиши тексты всех 4 носителей: poster и landing — до 60 знаков, teaser — до 80, telegram — до 280. Сохрани стиль кампании.
+- Не вставляй дату в тексты: дата выводится на носителях отдельно.
 - Не обещай того, чего клиент не говорил: цены, бесплатный вход, подарки, скидки.
 - Всё, что не про дату, аудиторию или тон, — операция unsupported.`;
+}
 
-export default async function handler(req: Request): Promise<Response> {
+type Env = { GEMINI_API_KEY?: string; GEMINI_MODEL?: string };
+
+export async function handleAnalyze(req: Request, env: Env, fetchImpl: typeof fetch = fetch): Promise<Response> {
   if (req.method !== 'POST') return json({ error: 'method' }, 405);
 
-  // Простой лимит. В проде — Upstash/KV по IP; для тестового хватит ограничения длины и частоты на клиенте
-  const body = await req.json().catch(() => null) as
-    | { message?: string; campaign?: { date: string; audiences: string[]; texts: Record<string, string> } }
-    | null;
-  const message = body?.message?.trim() ?? '';
-  if (!message || message.length > MAX_INPUT || !body?.campaign) return json({ error: 'input' }, 400);
+  const body = requestSchema.safeParse(await req.json().catch(() => null));
+  if (!body.success) return json({ error: 'input' }, 400);
 
-  const prompt = systemPrompt
-    .replace('{{date}}', body.campaign.date)
-    .replace('{{audiences}}', body.campaign.audiences.join(', '))
-    .replace('{{texts}}', JSON.stringify(body.campaign.texts));
+  const key = env.GEMINI_API_KEY?.trim();
+  if (!key) return json({ error: 'no-key' }, 503);
 
+  const models = [...new Set([env.GEMINI_MODEL?.trim(), ...DEFAULT_MODELS].filter(Boolean))] as string[];
   const started = Date.now();
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent`,
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-goog-api-key': process.env.GEMINI_API_KEY ?? '' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: prompt }] },
-        contents: [{ role: 'user', parts: [{ text: message }] }],
-        generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseSchema },
-      }),
-      signal: AbortSignal.timeout(15_000),
-    },
-  ).catch(() => null);
-
-  if (!res?.ok) return json({ error: 'model-unavailable' }, 502);
-  const data = await res.json();
-  const raw = data?.candidates?.[0]?.content?.parts?.[0]?.text ?? '';
-
-  // Сырой ответ отдаём как есть: проверка — на клиенте, она же показывается в X-RAY
-  return json({
-    raw,
-    meta: {
-      model: MODEL,
-      latencyMs: Date.now() - started,
-      tokens: data?.usageMetadata?.totalTokenCount ?? null,
-    },
+  const payload = JSON.stringify({
+    systemInstruction: { parts: [{ text: buildPrompt(body.data.campaign) }] },
+    contents: [{ role: 'user', parts: [{ text: body.data.message }] }],
+    generationConfig: { temperature: 0.2, responseMimeType: 'application/json', responseJsonSchema },
   });
+
+  for (const model of models) {
+    const res = await fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
+        body: payload,
+        signal: AbortSignal.timeout(15_000),
+      },
+    ).catch(() => null);
+
+    // 404 — модель снята или переименована: пробуем следующую
+    if (res?.status === 404) continue;
+    if (!res?.ok) {
+      // Ни тело ответа Google, ни ключ в лог не пишем: только статус
+      return json({ error: 'model-unavailable', status: res?.status ?? null }, 502);
+    }
+    const data = await res.json().catch(() => null);
+    const raw: string = data?.candidates?.[0]?.content?.parts
+      ?.map((part: { text?: string; thought?: boolean }) => (part.thought ? '' : part.text ?? ''))
+      .join('') ?? '';
+    return json({
+      raw,
+      meta: {
+        model: data?.modelVersion ?? model,
+        latencyMs: Date.now() - started,
+        tokens: data?.usageMetadata?.totalTokenCount ?? null,
+        finishReason: data?.candidates?.[0]?.finishReason ?? null,
+      },
+    });
+  }
+  return json({ error: 'model-unavailable', status: 404 }, 502);
+}
+
+export default function handler(req: Request) {
+  return handleAnalyze(req, { GEMINI_API_KEY: process.env.GEMINI_API_KEY, GEMINI_MODEL: process.env.GEMINI_MODEL });
 }
 
 function json(payload: unknown, status = 200) {

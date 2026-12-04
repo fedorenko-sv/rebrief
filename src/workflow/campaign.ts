@@ -18,6 +18,28 @@ export type Finding = {
 
 export type MaterialView = { date: string; title: string; copy: string };
 
+// Обещания, которые AI не вправе добавить сам: цены, бесплатный вход, подарки, гарантии.
+const riskyPromise = /бесплатн|даром|скидк|подар|\d+\s?(?:₽|руб)|гарант|free/iu;
+
+export function hasRiskyPromise(text: string) {
+  return riskyPromise.test(text);
+}
+
+/** Носители, где черновик вносит новое рискованное обещание, которого не было в утверждённой версии. */
+export function riskyMaterials(base: CampaignVersion, draft: Draft): MaterialId[] {
+  if (!draft.useTexts) return [];
+  return materialIds.filter((material) => {
+    const next = draft.texts[material];
+    return next !== undefined && hasRiskyPromise(next) && !hasRiskyPromise(base.texts[material]);
+  });
+}
+
+/** Рискованные обещания, которые человек ещё не подтвердил. */
+export function unresolvedPromises(base: CampaignVersion, draft: Draft): MaterialId[] {
+  const confirmed = new Set(draft.confirmedPromises ?? []);
+  return riskyMaterials(base, draft).filter((material) => !confirmed.has(material));
+}
+
 export function materialViews(campaign: CampaignVersion): Record<MaterialId, MaterialView> {
   const makeView = (material: MaterialId) => ({
     date: campaign.date,
@@ -89,6 +111,9 @@ export function checkDraft(base: CampaignVersion, draft: Draft): Finding[] {
     if (dateMentions(views[material].copy, preview.date).some((date) => date !== preview.date)) {
       block('date-in-copy', 'В тексте есть другая дата. Дата события выводится рядом с текстом.', material);
     }
+  }
+  for (const material of unresolvedPromises(base, draft)) {
+    block('risky-promise', 'Клиент этого не обещал. Исправьте текст или подтвердите, что клиент согласовал.', material);
   }
   if (preview.date === base.date && preview.audiences.length === base.audiences.length
       && materialIds.every((material) => preview.texts[material] === base.texts[material])) {

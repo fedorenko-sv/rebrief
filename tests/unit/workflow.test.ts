@@ -58,12 +58,16 @@ describe('RE:BRIEF campaign workflow', () => {
     expect(analyzeMessage('Не переносим на 19 декабря', base)).toMatchObject({ status: 'question' });
   });
 
-  it('keeps the editable free-entry promise visible for the human reviewer (F03)', () => {
+  it('blocks a free-entry promise until the human rewrites or confirms it (F03)', () => {
     const draft = readyDraft(base, 'F03');
-    expect(checkDraft(base, draft)).toEqual([]);
     expect(draftMaterialViews(base, draft).telegram.copy).toContain('вход бесплатный');
+    expect(checkDraft(base, draft)).toEqual([expect.objectContaining({
+      code: 'risky-promise', material: 'telegram', blocking: true,
+    })]);
+    expect(checkDraft(base, { ...draft, confirmedPromises: ['telegram'] })).toEqual([]);
     const corrected = { ...draft, texts: { ...draft.texts, telegram: 'Приходите на фестиваль вместе с детьми.' } };
     expect(draftMaterialViews(base, corrected).telegram.copy).toBe('Приходите на фестиваль вместе с детьми.');
+    expect(checkDraft(base, corrected)).toEqual([]);
   });
 
   it('blocks a stale teaser end card or lost opening frame (F04, F05)', () => {
