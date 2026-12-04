@@ -25,13 +25,8 @@ export default defineConfig({
   webServer: [
     {
       command: 'npm run dev -- --host 127.0.0.1 --port 4173 --strictPort',
+      env: { GEMINI_API_KEY: '' },
       url: baseURL,
-      reuseExistingServer: !process.env.CI,
-      timeout: 30_000,
-    },
-    {
-      command: 'npm run dev -- --mode review --host 127.0.0.1 --port 4174 --strictPort',
-      url: 'http://127.0.0.1:4174',
       reuseExistingServer: !process.env.CI,
       timeout: 30_000,
     },

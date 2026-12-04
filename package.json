@@ -9,7 +9,6 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "build:review": "tsc --noEmit && vite build --mode review --outDir dist-review",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",

@@ -200,7 +200,8 @@ function Margin({ material, side, changed, oldText, text, editable, author, find
         <label className={`margin-edit${editing ? ' is-open' : ''}`}>
           <span className="label">текст носителя</span>
           <textarea ref={field} data-testid={`text-${material}`} rows={4} maxLength={360} value={text}
-            onChange={(event) => onText(event.target.value)} />
+            onFocus={() => setEditing(true)}
+            onChange={(event) => { setEditing(true); onText(event.target.value) }} />
         </label>
       ) : (
         <button type="button" className="link" data-testid={`edit-${material}`} onClick={open}>Править текст</button>
