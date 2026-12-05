@@ -22,6 +22,7 @@ async function modelFails(page: Page, status: number, error: string) {
 }
 
 async function openApp(page: Page) {
+  await page.addInitScript(() => localStorage.setItem('rebrief-intro-seen', '1'))
   await page.goto('/')
   await expect(page.getByTestId('app-ready')).toBeVisible()
 }
@@ -217,4 +218,24 @@ test('with reduced motion the corrected date is readable at once', async ({ page
   const handwritten = page.getByTestId('proof-telegram').locator('.date-new')
   await expect(handwritten).toHaveText('19')
   await expect.poll(() => handwritten.evaluate((node) => getComputedStyle(node).clipPath)).toMatch(/inset\(0(px)? -10%/)
+})
+
+test('the intro names the reasons and leads to AI Workflow, Stack and the desk', async ({ page }) => {
+  await page.goto('/')
+  const intro = page.getByTestId('intro')
+  await expect(intro).toBeVisible()
+  await expect(intro.getByRole('heading', { level: 2 })).toHaveCount(4)
+  await expectNoHorizontalScroll(page)
+
+  await intro.getByRole('button', { name: /Открыть AI Workflow/ }).click()
+  const xray = page.getByTestId('xray')
+  await expect(xray.getByRole('heading', { name: 'AI Workflow', exact: true })).toBeVisible()
+  await expect(xray.getByRole('heading', { name: 'Стек', exact: true })).toBeAttached()
+  await expect(xray).toContainText(/ключевые промпты/i)
+  await page.keyboard.press('Escape')
+
+  await intro.getByRole('button', { name: /бесплатно для детей/ }).click()
+  await expect(page.getByTestId('client-message')).toHaveValue(/детям вход бесплатный/)
+  await page.reload()
+  await expect(page.getByTestId('client-message')).toBeVisible()
 })

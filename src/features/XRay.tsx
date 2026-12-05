@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { TraceStep } from '../adapters/liveAnalyzer'
+import { StackSection, WorkflowSection } from './Workflow'
 
 export type LastRun = {
   at: string
@@ -80,16 +81,6 @@ const lessons = [
   },
 ]
 
-const stack = [
-  ['Интерфейс', 'React 19 · TypeScript · Vite 7'],
-  ['Контракты', 'Zod 4 на клиенте и на сервере'],
-  ['Модель', 'Gemini Flash · structured output'],
-  ['Сервер', 'Vercel Edge Function'],
-  ['Хранение', 'IndexedDB · атомарное утверждение'],
-  ['Проверки', 'Vitest · Playwright · ESLint'],
-  ['Разработка', 'Codex — каркас · Claude Code — редизайн'],
-  ['Медиа', 'генерация по промптам · FFmpeg'],
-]
 
 function status(run: LastRun | null, steps: TraceStep['step'][], id: string, approved: boolean) {
   if (!run) return 'idle'
@@ -101,16 +92,45 @@ function status(run: LastRun | null, steps: TraceStep['step'][], id: string, app
   return run.trace.some((step) => step.step === 'fallback') ? 'skip' : 'idle'
 }
 
-export function XRay({ open, onClose, run, approved }: { open: boolean; onClose: () => void; run: LastRun | null; approved: boolean }) {
+export type XRaySection = 'workflow' | 'stack' | 'run'
+
+const sections: { id: XRaySection; label: string }[] = [
+  { id: 'workflow', label: 'AI Workflow' },
+  { id: 'stack', label: 'Стек' },
+  { id: 'run', label: 'Как работает разбор' },
+]
+
+export function XRay({ open, onClose, run, approved, section = 'workflow' }: { open: boolean; onClose: () => void; run: LastRun | null; approved: boolean; section?: XRaySection }) {
   const dialog = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const element = dialog.current
     if (!element) return
-    if (open && !element.open) element.showModal()
+    if (open && !element.open) {
+      element.showModal()
+      element.querySelector(`#xray-${section}`)?.scrollIntoView({ block: 'start' })
+    }
     if (!open && element.open) element.close()
-  }, [open])
+  }, [open, section])
 
   const fallback = run?.trace.find((step) => step.step === 'fallback')
+  const jump = (id: XRaySection) => dialog.current?.querySelector(`#xray-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+
+  const lessonList = (
+    <ul className="lessons">
+      {lessons.map((lesson) => (
+        <li key={lesson.title}>
+          <h4>{lesson.title}</h4>
+          <code className="lesson-before">{lesson.before}</code>
+          <dl>
+            <dt>Что не так</dt><dd>{lesson.wrong}</dd>
+            <dt>Как заметил</dt><dd>{lesson.noticed}</dd>
+            <dt>Исправление</dt><dd>{lesson.fix}</dd>
+          </dl>
+          <span className="lesson-commit">коммит {lesson.commit}</span>
+        </li>
+      ))}
+    </ul>
+  )
 
   return (
     <dialog ref={dialog} className="xray" aria-labelledby="xray-title" data-testid="xray" onClose={onClose}
@@ -118,14 +138,21 @@ export function XRay({ open, onClose, run, approved }: { open: boolean; onClose:
       <div className="xray-inner">
         <header className="xray-head">
           <div>
-            <p className="label">Изнанка · как это устроено</p>
+            <p className="label">Изнанка проекта</p>
             <h2 id="xray-title">X-RAY</h2>
           </div>
           <button type="button" className="button button-ghost" onClick={onClose} autoFocus>Закрыть <kbd>Esc</kbd></button>
         </header>
+        <nav className="xray-nav" aria-label="Разделы X-RAY">
+          {sections.map((item) => <button key={item.id} type="button" onClick={() => jump(item.id)}>{item.label}</button>)}
+        </nav>
 
-        <section aria-labelledby="xray-chain">
-          <h3 id="xray-chain" className="xray-h">AI предлагает → код проверяет → человек утверждает</h3>
+        <WorkflowSection lessons={lessonList} />
+        <StackSection />
+
+        <section id="xray-run" className="xray-section" aria-labelledby="xray-run-title">
+          <h2 id="xray-run-title" className="xray-h2">Как работает разбор</h2>
+          <h3 className="xray-h">AI предлагает → код проверяет → человек утверждает</h3>
           <ol className="chain">
             {chain.map((node) => (
               <li key={node.id} data-state={status(run, node.steps, node.id, approved)}>
@@ -134,58 +161,28 @@ export function XRay({ open, onClose, run, approved }: { open: boolean; onClose:
               </li>
             ))}
           </ol>
-        </section>
-
-        <div className="xray-grid">
-          <section aria-labelledby="xray-trace">
-            <h3 id="xray-trace" className="xray-h">Последний разбор</h3>
-            {run ? (
-              <>
-                <p className="xray-meta">
-                  {new Date(run.at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
-                  {' · '}{run.live ? `живой · ${run.meta?.model}` : 'запасной разбор'}
-                  {run.meta ? ` · ${run.meta.latencyMs} мс · токенов ${run.meta.tokens ?? '—'}` : ''}
-                </p>
-                <p className="xray-input">«{run.input}»</p>
-                {fallback && <p className="xray-why" data-testid="xray-fallback">Почему без модели: {run.trace.find((step) => !step.ok)?.detail}. Черновик собрали локальные правила.</p>}
-                <ol className="trace" data-testid="xray-trace">
-                  {run.trace.map((step, index) => (
-                    <li key={index} data-ok={step.ok}><code>{step.step}</code><span>{step.detail}</span></li>
-                  ))}
-                </ol>
-                {run.message && <p className="xray-meta">Итог: {run.message}</p>}
-                <details className="raw">
-                  <summary>Сырой ответ модели</summary>
-                  <pre>{run.raw ? pretty(run.raw) : 'Модель не ответила — сырого ответа нет.'}</pre>
-                </details>
-              </>
-            ) : <p className="xray-meta">Разберите правку — здесь появится каждый шаг проверки.</p>}
-          </section>
-
-          <section aria-labelledby="xray-stack">
-            <h3 id="xray-stack" className="xray-h">Стек</h3>
-            <dl className="stack-grid">
-              {stack.map(([term, value]) => <div key={term}><dt>{term}</dt><dd>{value}</dd></div>)}
-            </dl>
-          </section>
-        </div>
-
-        <section aria-labelledby="xray-lessons">
-          <h3 id="xray-lessons" className="xray-h">Где AI ошибся при разработке</h3>
-          <ul className="lessons">
-            {lessons.map((lesson) => (
-              <li key={lesson.title}>
-                <h4>{lesson.title}</h4>
-                <code className="lesson-before">{lesson.before}</code>
-                <dl>
-                  <dt>Что не так</dt><dd>{lesson.wrong}</dd>
-                  <dt>Как заметил</dt><dd>{lesson.noticed}</dd>
-                  <dt>Исправление</dt><dd>{lesson.fix}</dd>
-                </dl>
-                <span className="lesson-commit">коммит {lesson.commit}</span>
-              </li>
-            ))}
-          </ul>
+          <h3 className="xray-h">Последний разбор</h3>
+          {run ? (
+            <>
+              <p className="xray-meta">
+                {new Date(run.at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                {' · '}{run.live ? `живой · ${run.meta?.model}` : 'запасной разбор'}
+                {run.meta ? ` · ${run.meta.latencyMs} мс · токенов ${run.meta.tokens ?? '—'}` : ''}
+              </p>
+              <p className="xray-input">«{run.input}»</p>
+              {fallback && <p className="xray-why" data-testid="xray-fallback">Почему без модели: {run.trace.find((step) => !step.ok)?.detail}. Черновик собрали локальные правила.</p>}
+              <ol className="trace" data-testid="xray-trace">
+                {run.trace.map((step, index) => (
+                  <li key={index} data-ok={step.ok}><code>{step.step}</code><span>{step.detail}</span></li>
+                ))}
+              </ol>
+              {run.message && <p className="xray-meta">Итог: {run.message}</p>}
+              <details className="raw">
+                <summary>Сырой ответ модели</summary>
+                <pre>{run.raw ? pretty(run.raw) : 'Модель не ответила — сырого ответа нет.'}</pre>
+              </details>
+            </>
+          ) : <p className="xray-meta">Разберите правку — здесь появится каждый шаг проверки.</p>}
         </section>
       </div>
     </dialog>

@@ -8,13 +8,19 @@ import { analyzeLive } from './adapters/liveAnalyzer'
 import { Desk, Inbox } from './features/Desk'
 import { Proof } from './features/Proof'
 import { Press, type Pressed } from './features/Press'
-import { XRay, loadLastRun, saveLastRun, type LastRun } from './features/XRay'
+import { XRay, loadLastRun, saveLastRun, type LastRun, type XRaySection } from './features/XRay'
+import { Intro } from './features/Intro'
+import { examples } from './features/Desk'
 import { History } from './features/History'
 import './styles.css'
 
-type Screen = 'desk' | 'proof' | 'press'
+type Screen = 'intro' | 'desk' | 'proof' | 'press'
+
+const introKey = 'rebrief-intro-seen'
+const introSeen = () => { try { return localStorage.getItem(introKey) === '1' } catch { return false } }
 
 const steps: { id: Screen; label: string }[] = [
+  { id: 'intro', label: 'Зачем' },
   { id: 'desk', label: 'Стол' },
   { id: 'proof', label: 'Корректура' },
   { id: 'press', label: 'В печать' },
@@ -39,10 +45,12 @@ export default function App() {
   const [status, setStatus] = useState('')
   const [run, setRun] = useState<LastRun | null>(loadLastRun)
   const [xray, setXray] = useState(false)
+  const [xraySection, setXraySection] = useState<XRaySection>('workflow')
+  const [intro, setIntro] = useState(() => !introSeen())
   const [history, setHistory] = useState(false)
 
   const current = workspace.current
-  const screen: Screen = pressed ? 'press' : draft ? 'proof' : 'desk'
+  const screen: Screen = pressed ? 'press' : draft ? 'proof' : intro ? 'intro' : 'desk'
   const findings = draft ? checkDraft(current, draft) : []
   const author = run?.live && run.meta ? `AI · ${run.meta.model}` : 'правила · без модели'
 
@@ -158,6 +166,18 @@ export default function App() {
     })
   }
 
+  function openXray(section: XRaySection = 'workflow') {
+    setXraySection(section)
+    setXray(true)
+  }
+
+  function leaveIntro(example?: 'canonical' | 'promise') {
+    try { localStorage.setItem(introKey, '1') } catch { /* приватный режим */ }
+    setIntro(false)
+    if (example) setInput(examples[example === 'promise' ? 1 : 0].text)
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(example ? '[data-testid=analyze]' : '#client-message')?.focus())
+  }
+
   function startOver() {
     setPressed(null)
     setFocus('poster')
@@ -171,7 +191,7 @@ export default function App() {
     <div className="app" data-screen={screen}>
       <a className="skip-link" href="#main">К рабочей области</a>
       <header className="topbar">
-        <button type="button" className="wordmark" onClick={() => setPressed(null)} aria-label="RE:BRIEF — на стол">
+        <button type="button" className="wordmark" onClick={() => { setPressed(null); if (!draft) setIntro(true) }} aria-label="RE:BRIEF — о проекте">
           RE<span>:</span>BRIEF
         </button>
         <ol className="steps" aria-label="Этапы правки">
@@ -184,7 +204,8 @@ export default function App() {
         <div className="topbar-end">
           <span className="version" data-testid="current-version">Версия {current.number}</span>
           <button type="button" className="button button-small button-line" data-testid="history" aria-haspopup="dialog" onClick={() => setHistory(true)}>История</button>
-          <button type="button" className="button button-small button-xray" data-testid="open-xray" aria-haspopup="dialog" onClick={() => setXray(true)}>X-RAY</button>
+          <button type="button" className="button button-small button-xray" data-testid="open-xray" aria-haspopup="dialog" onClick={() => openXray('workflow')}>AI Workflow</button>
+          <button type="button" className="button button-small button-line wide-only-header" data-testid="open-stack" aria-haspopup="dialog" onClick={() => openXray('stack')}>Стек</button>
         </div>
       </header>
 
@@ -194,6 +215,10 @@ export default function App() {
             {error && <p className="flash-error" role="alert" data-testid="error">{error}</p>}
             {status && <p role="status" data-testid="status">{status}</p>}
           </div>
+        )}
+
+        {screen === 'intro' && (
+          <Intro onStart={leaveIntro} onFrame={() => { leaveIntro(); setFocus('teaser') }} onXray={() => openXray('workflow')} />
         )}
 
         {screen === 'desk' && (
@@ -214,16 +239,20 @@ export default function App() {
         )}
 
         {screen === 'press' && pressed && (
-          <Press {...pressed} onAgain={startOver} onXray={() => setXray(true)} onHistory={() => setHistory(true)} />
+          <Press {...pressed} onAgain={startOver} onXray={() => openXray('run')} onHistory={() => setHistory(true)} />
         )}
       </main>
 
       <footer className="colophon">
         <span>RE:BRIEF — рабочее место продюсера</span>
         <span>FUTURE FORUM — вымышленная кампания</span>
+        <span className="colophon-links">
+          <button type="button" className="link" onClick={() => openXray('workflow')}>AI Workflow</button>
+          <button type="button" className="link" onClick={() => openXray('stack')}>Стек</button>
+        </span>
       </footer>
 
-      <XRay open={xray} onClose={() => setXray(false)} run={run} approved={Boolean(pressed)} />
+      <XRay open={xray} onClose={() => setXray(false)} run={run} approved={Boolean(pressed)} section={xraySection} />
       <History open={history} onClose={() => setHistory(false)} workspace={workspace} busy={busy} onRestore={restore} />
     </div>
   )
