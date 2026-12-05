@@ -108,7 +108,7 @@ ol, ul { padding: 0; list-style: none; }
 .button-ghost:hover { border-color: var(--paper); }
 .button-small { min-height: 36px; padding: 7px 14px; font-size: 13px; }
 .button:disabled { background: rgba(20, 20, 20, 0.08); border-color: transparent; color: var(--ink-3); }
-.button-xray { background: var(--ink); color: var(--paper); gap: 8px; }
+.button-xray { background: var(--ink); color: var(--paper); gap: 8px; white-space: nowrap; }
 .button-xray::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--red); }
 .button-xray:hover { background: #2a2a2a; }
 .button kbd { font: 500 11px var(--mono); opacity: 0.6; }
@@ -152,9 +152,25 @@ ol, ul { padding: 0; list-style: none; }
 .wordmark span { color: var(--red); }
 
 .steps { display: flex; gap: 28px; font: 500 12px/1 var(--mono); text-transform: uppercase; letter-spacing: 0.06em; }
-.steps li { position: relative; padding: 8px 0; color: var(--ink-3); }
-.steps li[aria-current] { color: var(--ink); }
-.steps li[aria-current]::after {
+.steps li { display: flex; }
+.steps button {
+  position: relative;
+  padding: 8px 0;
+  border: 0;
+  background: none;
+  color: var(--ink-3);
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 140ms var(--ease-out);
+}
+.steps button:hover { color: var(--ink); }
+.steps button[data-ready='false'] { color: color-mix(in srgb, var(--ink-3) 70%, transparent); }
+.steps button[data-ready='false']:hover { color: var(--ink-2); }
+.steps button[aria-current] { color: var(--ink); }
+.steps button[aria-current]::after {
   content: '';
   position: absolute;
   left: 0;
@@ -390,7 +406,9 @@ ol, ul { padding: 0; list-style: none; }
   align-items: start;
 }
 
-.inbox { position: sticky; top: 92px; display: grid; gap: 22px; }
+.inbox { display: grid; gap: 22px; }
+/* Липкая колонка — только когда у стопки носителей своя колонка, иначе она наезжает на стопку */
+@media (min-width: 1181px) { .inbox { position: sticky; top: 92px; } }
 
 .client-note {
   position: relative;
@@ -741,7 +759,7 @@ ol, ul { padding: 0; list-style: none; }
 @media (max-width: 760px) {
   .topbar { grid-template-columns: 1fr auto; gap: 10px; padding-block: 10px; }
   .steps { grid-column: 1 / -1; grid-row: 2; justify-content: space-between; gap: 10px; font-size: 10.5px; }
-  .steps li { padding: 4px 0 6px; }
+  .steps button { padding: 4px 0 6px; }
   .version { display: none; }
   .main { padding-top: 24px; }
 

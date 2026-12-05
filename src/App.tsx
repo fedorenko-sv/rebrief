@@ -48,9 +48,13 @@ export default function App() {
   const [xraySection, setXraySection] = useState<XRaySection>('workflow')
   const [intro, setIntro] = useState(() => !introSeen())
   const [history, setHistory] = useState(false)
+  // Экран, выбранный в меню шагов. null — экран по ходу сценария
+  const [view, setView] = useState<Screen | null>(null)
 
   const current = workspace.current
-  const screen: Screen = pressed ? 'press' : draft ? 'proof' : intro ? 'intro' : 'desk'
+  const reachable: Record<Screen, boolean> = { intro: true, desk: true, proof: Boolean(draft), press: Boolean(pressed) }
+  const auto: Screen = pressed ? 'press' : draft ? 'proof' : intro ? 'intro' : 'desk'
+  const screen: Screen = view && reachable[view] ? view : auto
   const findings = draft ? checkDraft(current, draft) : []
   const author = run?.live && run.meta ? `AI · ${run.meta.model}` : 'правила · без модели'
 
@@ -94,15 +98,15 @@ export default function App() {
     })
   }
 
-  function analyze() {
-    if (!input.trim()) return
+  function analyze(text = input, hint = '') {
+    if (!text.trim()) return
     void perform(async () => {
       setQuestion('')
       const latest = await store.load()
-      const result = await analyzeLive(input.trim(), latest.current)
+      const result = await analyzeLive(text.trim(), latest.current)
       const lastRun: LastRun = {
         at: new Date().toISOString(),
-        input: input.trim(),
+        input: text.trim(),
         live: result.live,
         status: result.status,
         message: result.status === 'ready' ? undefined : result.message,
@@ -113,6 +117,7 @@ export default function App() {
       setRun(lastRun)
       saveLastRun(lastRun)
       setWorkspace(await store.recordAnalysis(latest.current.id, result))
+      setView(null)
       if (result.status !== 'ready') {
         await store.saveDraft(null, latest.draft?.id)
         setDraft(null)
@@ -122,6 +127,8 @@ export default function App() {
       await store.saveDraft(result.draft)
       setFlagged(riskyMaterials(latest.current, result.draft))
       setDraft(result.draft)
+      setPressed(null)
+      if (hint) setStatus(hint)
     })
   }
 
@@ -137,6 +144,7 @@ export default function App() {
     void perform(async () => {
       await store.saveDraft(null, draft.id)
       setDraft(null)
+      setView('desk')
       setStatus('Правка возвращена на доработку.')
     })
   }
@@ -153,6 +161,7 @@ export default function App() {
       setWorkspace(updated)
       setPressed({ before, after: updated.current, draft, flagged })
       setDraft(null)
+      setView(null)
     })
   }
 
@@ -162,6 +171,7 @@ export default function App() {
       setWorkspace(updated)
       setDraft(updated.draft)
       setPressed(null)
+      setView(null)
       setStatus(`Версия ${version.number} восстановлена как версия ${updated.current.number}.`)
     })
   }
@@ -171,15 +181,40 @@ export default function App() {
     setXray(true)
   }
 
-  function leaveIntro(example?: 'canonical' | 'promise') {
+  function markIntroSeen() {
     try { localStorage.setItem(introKey, '1') } catch { /* приватный режим */ }
     setIntro(false)
+  }
+
+  function leaveIntro(example?: 'canonical' | 'promise') {
+    markIntroSeen()
+    setView('desk')
     if (example) setInput(examples[example === 'promise' ? 1 : 0].text)
     requestAnimationFrame(() => document.querySelector<HTMLElement>(example ? '[data-testid=analyze]' : '#client-message')?.focus())
   }
 
+  const pressHint = '«В печать» открывается после утверждения: снимите красные пометки и нажмите «Утвердить».'
+
+  /** Меню шагов: можно вернуться назад и заглянуть вперёд. */
+  function goTo(target: Screen) {
+    setError('')
+    setStatus('')
+    if (target !== 'intro') markIntroSeen()
+    if (reachable[target]) { setView(target); return }
+    // Корректуры ещё нет — разбираем текст из поля (или пример клиента)
+    const text = input.trim() || examples[0].text
+    if (!draft) {
+      setInput(text)
+      analyze(text, target === 'press' ? pressHint : '')
+      return
+    }
+    setView('proof')
+    setStatus(pressHint)
+  }
+
   function startOver() {
     setPressed(null)
+    setView('desk')
     setFocus('poster')
     setInput('')
     requestAnimationFrame(() => document.getElementById('client-message')?.focus())
@@ -191,13 +226,18 @@ export default function App() {
     <div className="app" data-screen={screen}>
       <a className="skip-link" href="#main">К рабочей области</a>
       <header className="topbar">
-        <button type="button" className="wordmark" onClick={() => { setPressed(null); if (!draft) setIntro(true) }} aria-label="RE:BRIEF — о проекте">
+        <button type="button" className="wordmark" onClick={() => goTo('intro')} aria-label="RE:BRIEF — о проекте">
           RE<span>:</span>BRIEF
         </button>
         <ol className="steps" aria-label="Этапы правки">
           {steps.map((step, index) => (
-            <li key={step.id} aria-current={screen === step.id ? 'step' : undefined}>
-              <span className="step-num">0{index + 1}</span> {step.label}
+            <li key={step.id}>
+              <button type="button" data-testid={`step-${step.id}`} aria-current={screen === step.id ? 'step' : undefined}
+                data-ready={reachable[step.id] || (step.id === 'proof' && !busy)} disabled={busy && !reachable[step.id]}
+                title={reachable[step.id] ? undefined : step.id === 'proof' ? 'Разобрать текст из поля и открыть корректуру' : 'Откроется после утверждения корректуры'}
+                onClick={() => goTo(step.id)}>
+                <span className="step-num">0{index + 1}</span> {step.label}
+              </button>
             </li>
           ))}
         </ol>
@@ -228,7 +268,7 @@ export default function App() {
             onFocus={setFocus}
             onClip={chooseClip}
             clipLocked={!ready || busy}
-            inbox={<Inbox input={input} onInput={(value) => { setInput(value); setQuestion('') }} onAnalyze={analyze}
+            inbox={<Inbox input={input} onInput={(value) => { setInput(value); setQuestion('') }} onAnalyze={() => analyze()}
               disabled={!ready || busy} busy={busy} question={question} />}
           />
         )}

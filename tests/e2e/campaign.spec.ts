@@ -239,3 +239,46 @@ test('the intro names the reasons and leads to AI Workflow, Stack and the desk',
   await page.reload()
   await expect(page.getByTestId('client-message')).toBeVisible()
 })
+
+test('the step menu goes back and forward: desk ↔ proof ↔ press ↔ intro', async ({ page }) => {
+  await modelFails(page, 502, 'model-unavailable')
+  await openApp(page)
+  await expect(page.getByTestId('step-desk')).toHaveAttribute('aria-current', 'step')
+
+  // Вперёд без черновика — корректура разбирает текст из поля
+  await page.getByTestId('step-proof').click()
+  await expect(page.getByTestId('draft')).toBeVisible()
+  await expect(page.getByTestId('step-proof')).toHaveAttribute('aria-current', 'step')
+
+  // Назад на стол и снова к черновику — он не потерялся
+  await page.getByTestId('step-desk').click()
+  await expect(page.getByTestId('stage')).toBeVisible()
+  await page.getByTestId('step-proof').click()
+  await expect(page.getByTestId('draft')).toBeVisible()
+
+  // «В печать» до утверждения — подсказка, а не тупик
+  await page.getByTestId('step-press').click()
+  await expect(page.getByTestId('status')).toContainText('после утверждения')
+  await page.getByTestId('approve').click()
+  await expect(page.getByTestId('press')).toBeVisible()
+
+  await page.getByTestId('step-desk').click()
+  await expect(page.getByTestId('stage')).toBeVisible()
+  await page.getByTestId('step-press').click()
+  await expect(page.getByTestId('press')).toBeVisible()
+  await page.getByTestId('step-intro').click()
+  await expect(page.getByTestId('intro')).toBeVisible()
+})
+
+test('at a medium width the inbox does not ride over the stack while scrolling', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'средняя ширина окна — сценарий десктопа')
+  await page.setViewportSize({ width: 1000, height: 700 })
+  await openApp(page)
+  const inbox = page.locator('.inbox')
+  const stack = page.locator('.stack')
+  await stack.scrollIntoViewIfNeeded()
+  await page.mouse.wheel(0, 400)
+  const [a, b] = [await inbox.boundingBox(), await stack.boundingBox()]
+  expect(a && b && a.y + a.height <= b.y + 1).toBe(true)
+  await expectNoHorizontalScroll(page)
+})
